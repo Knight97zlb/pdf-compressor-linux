@@ -1,4 +1,4 @@
-# v12: bootstrap — restore sources from the embedded blob in build.yml, then build both arches
+# v13: bootstrap — restore sources from the embedded blob in build.yml, then build both arches
 name: Build PDF Compressor Linux
 
 on:
@@ -14,6 +14,9 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 300
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Restore sources from embedded blob
         shell: bash
         run: |
