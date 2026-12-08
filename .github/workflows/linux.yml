@@ -1,0 +1,90 @@
+# v12: bootstrap — restore sources from the embedded blob in build.yml, then build both arches
+name: Build PDF Compressor Linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    steps:
+      - name: Restore sources from embedded blob
+        shell: bash
+        run: |
+          python3 - <<'PYEOF'
+          import base64, re, zlib, pathlib
+          text = pathlib.Path('.github/workflows/build.yml').read_text(encoding='utf-8', errors='replace')
+          pat = re.compile(r'^\s+"([^"]+)":\s+"([A-Za-z0-9+/=]+)",?\s*$', re.M)
+          data = {}
+          for path, b64 in pat.findall(text):
+              data[path] = b64
+          print('found entries:', len(data), sorted(data))
+          assert len(data) == 8, 'unexpected entries: %s' % sorted(data)
+          arm = zlib.decompress(base64.b64decode(data['build/Dockerfile.arm64'])).decode('utf-8', 'replace')
+          assert 'archive.debian.org' in arm, 'arm64 Dockerfile is stale'
+          comp = zlib.decompress(base64.b64decode(data['src/compressor.py'])).decode('utf-8', 'replace')
+          assert '_ilm_version_safe' in comp, 'compressor.py is stale'
+          for path, b64 in data.items():
+              p = pathlib.Path(path)
+              p.parent.mkdir(parents=True, exist_ok=True)
+              p.write_bytes(zlib.decompress(base64.b64decode(b64)))
+              print('restored', path, p.stat().st_size)
+          PYEOF
+
+      - name: Setup QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build x86_64 (Hygon / Zhaoxin)
+        shell: bash
+        run: |
+          docker buildx build --platform linux/amd64 \
+            --build-arg TARGETPLATFORM=linux/amd64 \
+            --file build/Dockerfile --target output \
+            --output "type=local,dest=out-x86" .
+          mv "out-x86/PDF压缩工具" "PDF压缩工具-linux-x86_64"
+
+      - name: Upload x86_64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDFCompressor-Linux-x86_64
+          path: PDF压缩工具-linux-x86_64
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Build aarch64 (Feiteng / Kunpeng)
+        shell: bash
+        run: |
+          docker buildx build --platform linux/arm64 \
+            --build-arg TARGETPLATFORM=linux/arm64 \
+            --file build/Dockerfile.arm64 --target output \
+            --output "type=local,dest=out-arm" .
+          mv "out-arm/PDF压缩工具" "PDF压缩工具-linux-aarch64"
+
+      - name: Upload aarch64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDFCompressor-Linux-aarch64
+          path: PDF压缩工具-linux-aarch64
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Publish Release (public download)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -x
+          gh release view v1.0-linux -R "$GH_REPO" >/dev/null 2>&1 || gh release create v1.0-linux -R "$GH_REPO" --title "PDF 压缩工具 Linux 版" --notes "统信UOS/银河麒麟：x86_64(海光/兆芯) 与 aarch64(飞腾/鲲鹏)"
+          gh release upload v1.0-linux "PDF压缩工具-linux-x86_64" --clobber -R "$GH_REPO" || true
+          gh release upload v1.0-linux "PDF压缩工具-linux-aarch64" --clobber -R "$GH_REPO" || true
+          gh release view v1.0-linux -R "$GH_REPO" --json assets --jq ".assets[].name"
